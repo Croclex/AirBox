@@ -1,0 +1,6 @@
+# Пароли, токены, данные Wi-Fi — только локально (шаблон: secrets.example.h)
+secrets.h
+
+# Служебные файлы
+.DS_Store
+build/
