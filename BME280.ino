@@ -6,7 +6,7 @@ bool BME280_Ok = false;
 const float HPA_TO_MMHG = 0.750062F;
 
 void BME280_Start() {
-  BME280_Ok = BME280.begin(0x76, &Wire) || BME280.begin(0x77, &Wire);
+  BME280_Ok = BME280.begin(BME280_ADDRESS, &Wire) || BME280.begin(BME280_ADDRESS_ALT, &Wire);
   Serial.println(BME280_Ok ? "BME280 connected" : "BME280 NOT found (0x76/0x77)");
 }
 

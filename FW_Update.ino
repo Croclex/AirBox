@@ -1,17 +1,16 @@
 // Обновление прошивки с GitHub Releases («спросить перед установкой»).
 //
 // Как выпустить новую версию:
-//   1. Увеличьте FW_VERSION в MeteoStation_ESP32_C6.ino (например "1.0.1").
-//   2. Arduino IDE: Sketch -> Export Compiled Binary. В папке build/... появится MeteoStation_ESP32_C6.ino.bin.
+//   1. Увеличьте FW_VERSION в config.h (например "1.0.2").
+//   2. Arduino IDE: Sketch -> Export Compiled Binary. В папке build/... появится AirBox.ino.bin.
 //   3. На GitHub в репозитории GH_REPO: Releases -> Draft a new release, тег "v1.0.1",
-//      прикрепите файл MeteoStation_ESP32_C6.ino.bin -> Publish release.
-// Плата проверяет последний релиз раз в 6 часов (и через минуту после подключения к домашней сети).
+//      прикрепите файл AirBox.ino.bin -> Publish release.
+// Плата проверяет последний релиз через 5 с после подключения к домашней сети, дальше раз в 6 часов.
 // Нашла версию новее — сообщает в Telegram и на веб-странице; ставит только после /update или кнопки «Установить».
 //
 // Репозиторий должен быть публичным. Сертификаты GitHub проверяются встроенным набором корневых сертификатов.
 
-const unsigned long FW_CHECK_PERIOD      = 6UL * 3600UL * 1000UL;  // 6 часов
-const unsigned long FW_FIRST_CHECK_DELAY = 60000UL;                // первая проверка — через минуту после старта
+// Версия прошивки (FW_VERSION) и периоды проверки — в config.h
 
 String FW_LatestVersion = "";  // версия новее текущей, найденная на GitHub; "" — обновлений нет
 String FW_LatestUrl     = "";  // ссылка на .bin этой версии
@@ -22,28 +21,27 @@ static bool FW_RepoConfigured() {
   return strlen(GH_REPO) > 0 && strstr(GH_REPO, "your-login") == nullptr;
 }
 
-// "v1.2.3" / "1.2.3" -> сравнение по числам. >0 — a новее b
+// Номер версии из тега: всё до первой цифры отбрасывается ("v1.2.3", "v.1.2.3", "V 1.2.3" -> "1.2.3")
+static String FW_StripV(const String& tag) {
+  for (unsigned int i = 0; i < tag.length(); i++)
+    if (isDigit(tag[i])) return tag.substring(i);
+  return "";
+}
+
+// Сравнение версий по числам. >0 — a новее b
 static int FW_Compare(const String& a, const String& b) {
   int va[3] = { 0, 0, 0 }, vb[3] = { 0, 0, 0 };
-  const char* sa = a.c_str();
-  const char* sb = b.c_str();
-  if (*sa == 'v' || *sa == 'V') sa++;
-  if (*sb == 'v' || *sb == 'V') sb++;
-  sscanf(sa, "%d.%d.%d", &va[0], &va[1], &va[2]);
-  sscanf(sb, "%d.%d.%d", &vb[0], &vb[1], &vb[2]);
+  sscanf(FW_StripV(a).c_str(), "%d.%d.%d", &va[0], &va[1], &va[2]);
+  sscanf(FW_StripV(b).c_str(), "%d.%d.%d", &vb[0], &vb[1], &vb[2]);
   for (int i = 0; i < 3; i++)
     if (va[i] != vb[i]) return va[i] - vb[i];
   return 0;
 }
 
-static String FW_StripV(const String& tag) {
-  return (tag.startsWith("v") || tag.startsWith("V")) ? tag.substring(1) : tag;
-}
-
 void FWUpdate_Start() {
   // Если перед перезагрузкой ставили новую версию — сообщим в Telegram, получилось ли
   Preferences prefs;
-  prefs.begin("airbox", false);
+  prefs.begin(NVS_NAMESPACE, false);
   String pending = prefs.getString("fwPending", "");
   if (pending.length()) {
     prefs.remove("fwPending");
@@ -55,8 +53,10 @@ void FWUpdate_Start() {
   if (!FW_RepoConfigured()) Serial.println("Firmware update: set GH_REPO in secrets.h to enable");
 }
 
-// Запрос последнего релиза. true — запрос удался (обновление может и не найтись)
-bool FWUpdate_Check() {
+// Запрос последнего релиза. true — запрос удался (обновление может и не найтись).
+// notify — сообщить о новой версии в Telegram. При проверке по команде бота (/version, /update)
+// не нужно: бот и так ответит, иначе придут два сообщения об одном и том же.
+bool FWUpdate_Check(bool notify) {
   if (!FW_RepoConfigured() || WiFi.status() != WL_CONNECTED) return false;
 
   NetworkClientSecure client;
@@ -103,7 +103,7 @@ bool FWUpdate_Check() {
       FW_LatestVersion = ver;
       FW_LatestUrl = url;
       Serial.println("Firmware update available: v" + ver);
-      TGBot_Notify("🆕 Доступна прошивка v" + ver + " (сейчас v" FW_VERSION ").\n/update — установить");
+      if (notify) TGBot_Notify("🆕 Доступна прошивка v" + ver + " (сейчас v" FW_VERSION ").\n/update — установить");
     }
   } else {
     FW_LatestVersion = "";
@@ -121,7 +121,7 @@ void FWUpdate_Install() {
   TGBot_Flush();  // сообщение — до начала загрузки: после неё сразу перезагрузка
 
   Preferences prefs;
-  prefs.begin("airbox", false);
+  prefs.begin(NVS_NAMESPACE, false);
   prefs.putString("fwPending", FW_LatestVersion);
   prefs.end();
 
@@ -139,7 +139,7 @@ void FWUpdate_Install() {
   t_httpUpdate_return r = httpUpdate.update(client, FW_LatestUrl);
 
   // сюда попадаем только при ошибке
-  prefs.begin("airbox", false);
+  prefs.begin(NVS_NAMESPACE, false);
   prefs.remove("fwPending");
   prefs.end();
   FW_State = "failed";
@@ -149,18 +149,24 @@ void FWUpdate_Install() {
 }
 
 // Вызывать в loop()
+// Первая проверка — вскоре после подключения к домашней сети (пауза: сразу после получения IP сеть ещё не готова),
+// дальше раз в FW_CHECK_PERIOD. Неудачная проверка повторяется через FW_RETRY_PERIOD.
 void FWUpdate_Handle() {
-  static unsigned long lastCheck = 0;
+  static unsigned long wifiUpAt = 0;   // когда подключились к домашней сети; 0 — не подключены
+  static unsigned long lastCheck = 0;  // время последней попытки; 0 — ещё не проверяли
+  static bool lastOk = false;          // удалась ли последняя попытка
   if (FW_InstallRequested) {
     FW_InstallRequested = false;
     FWUpdate_Install();
     return;
   }
-  if (WiFi.status() != WL_CONNECTED) return;
-  bool due = lastCheck == 0 ? millis() > FW_FIRST_CHECK_DELAY : millis() - lastCheck >= FW_CHECK_PERIOD;
-  if (!due) return;
+  if (WiFi.status() != WL_CONNECTED) { wifiUpAt = 0; return; }
+  if (wifiUpAt == 0) wifiUpAt = millis();
+  if (millis() - wifiUpAt < FW_START_DELAY) return;
+
+  if (lastCheck != 0 && millis() - lastCheck < (lastOk ? FW_CHECK_PERIOD : FW_RETRY_PERIOD)) return;
   lastCheck = millis();
-  FWUpdate_Check();
+  lastOk = FWUpdate_Check(true);
 }
 
 // Запрос установки (Telegram /update или кнопка на странице). false — ставить нечего

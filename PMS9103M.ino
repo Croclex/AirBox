@@ -4,8 +4,7 @@
 // UART0 выведен через GPIO-матрицу на свободные пины. Штатные пины UART0 (GPIO16/17) не используем:
 // туда пишет загрузчик при старте, а на платах с двумя USB-C они ещё и заняты USB-UART мостом.
 HardwareSerial& PMS9103M_Serial = Serial0;
-#define PMS9103M_RX_PIN 15  // к TX датчика (пин 9 разъёма)
-#define PMS9103M_TX_PIN 14  // к RX датчика (пин 7 разъёма)
+// пины PMS9103M_RX_PIN / PMS9103M_TX_PIN — в config.h
 #define PMS_FRAME_LEN 32
 
 uint8_t PMS_Frame[PMS_FRAME_LEN];

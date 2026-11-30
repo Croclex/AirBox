@@ -1,10 +1,8 @@
 // Часы реального времени DS3231 (I2C 0x68) + синхронизация с NTP через домашнюю сеть.
-// В DS3231 хранится местное время (GMT+4, Тбилиси).
+// В DS3231 хранится местное время (часовой пояс — Tz_Posix из Settings.ino, по умолчанию GMT+4).
 #include <esp_sntp.h>
 
-#define DS3231_ADDRESS 0x68
-const char* NTP_SERVER     = "pool.ntp.org";
-const char* TIMEZONE       = "<+04>-4";  // POSIX TZ: GMT+4 без перехода на летнее время
+// DS3231_ADDRESS, NTP_SERVER, TIMEZONE (пояс по умолчанию) — в config.h
 const char* MONTH_NAMES[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
@@ -68,8 +66,33 @@ static void NTP_SyncCallback(struct timeval* tv) {
 void NTP_Start() {
   if (NTP_Started) return;
   sntp_set_time_sync_notification_cb(NTP_SyncCallback);
-  configTzTime(TIMEZONE, NTP_SERVER);
+  configTzTime(Tz_Posix.c_str(), NTP_SERVER);
   NTP_Started = true;
+}
+
+// Местное время в системе (getLocalTime) — по поясу Tz_Posix
+void Time_ApplyTimezone() {
+  setenv("TZ", Tz_Posix.c_str(), 1);
+  tzset();
+}
+
+// Смена пояса со страницы: время в DS3231 (местное по старому поясу) пересчитывается в новый пояс
+void Time_ChangeTimezone(const String& tz) {
+  struct tm t = {};
+  bool rtc = RTC_Read(t);
+  time_t utc = 0;
+  if (rtc) {
+    t.tm_isdst = -1;
+    utc = mktime(&t);  // старый пояс ещё действует
+  }
+  Tz_Posix = tz;
+  Time_ApplyTimezone();
+  if (rtc && utc > 0) {
+    struct tm local;
+    localtime_r(&utc, &local);
+    RTC_Write(local);
+  }
+  Data.updatedAt = RTC_FormatNow();
 }
 
 // Вызывать в loop(): при получении времени из интернета записывает его в DS3231

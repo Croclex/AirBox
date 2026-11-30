@@ -1,5 +1,5 @@
 // AirBox — метеостанция на ESP32-C6
-// Датчики: PMS9103M (UART0, GPIO20/21), MH-Z19B (UART1, GPIO19/20), BME280 (I2C), часы DS3231 (I2C)
+// Датчики: PMS9103M (UART0), MH-Z19B (UART1), BME280 (I2C), часы DS3231 (I2C). Пины и настройки — в config.h
 //
 // Настройки платы в Arduino IDE:
 //   Board:            ESP32C6 Dev Module
@@ -7,13 +7,14 @@
 //   Partition Scheme: Minimal SPIFFS (1.9MB APP with OTA)
 //
 // Библиотеки: Adafruit BME280, Adafruit Unified Sensor, MH-Z19 (WifWaf),
-//             CTBot 2.1.x + ArduinoJson 6.19.4. WebServer/ArduinoOTA/ESPmDNS входят в ядро ESP32.
+//             ArduinoJson 6.x. WebServer/ArduinoOTA/ESPmDNS входят в ядро ESP32 (Telegram — свой клиент в TGBot.ino).
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>
 #include <ArduinoOTA.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME280.h>
@@ -24,7 +25,8 @@
 #include <HTTPUpdate.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
-#include "CTBot.h"
+#include <ArduinoJson.h>  // 6.x: ответы GitHub и Telegram
+#include "config.h"   // пины, периоды, версия прошивки и т. п.
 #include "secrets.h"
 #include "index_html.h"
 
@@ -32,59 +34,23 @@
 #error "Включите Tools -> USB CDC On Boot: Enabled (UART0 используется датчиком PMS9103M)"
 #endif
 
-// Версия прошивки. Перед публикацией релиза на GitHub увеличьте её и поставьте тот же тег (v1.0.1) — см. FW_Update.ino
-#define FW_VERSION "1.0.0"
-
-// I2C: BME280 (0x76/0x77) и DS3231 (0x68) на одной шине
-#define I2C_SDA 4
-#define I2C_SCL 5
-
-// Периоды
-const unsigned long SENSORS_UPDATE_PERIOD = 15000UL;     // 15 сек — опрос датчиков (= период обновления страницы)
-const unsigned long NTP_SYNC_PERIOD       = 86400000UL;  // 24 часа
-
 bool PerformanceMode = true;
 
-// Последние показания — общий источник для веб-страницы и Telegram-бота
-struct SensorData {
-  float temperature = NAN;  // °C
-  float humidity    = NAN;  // %
-  float pressure    = NAN;  // мм рт. ст.
-  int   co2         = -1;   // ppm, -1 = нет данных
-  int   pm1         = -1;   // мкг/м³
-  int   pm25        = -1;
-  int   pm10        = -1;
-  String updatedAt  = "--"; // время последнего обновления с DS3231, напр. "14:30 8 Nov 2026"
-};
-SensorData Data;
+SensorData Data;  // последние показания (типы — в config.h)
 
 // История для графиков на веб-странице: последние HISTORY_SIZE измерений (кольцевой буфер)
-const uint8_t HISTORY_SIZE = 40;  // 40 × 15 сек = 10 минут
-struct HistoryPoint {
-  float temperature, humidity, pressure;
-  int16_t co2, pm1, pm25, pm10;  // -1 = нет данных
-  char time[6];                  // "ЧЧ:ММ"
-};
 HistoryPoint History[HISTORY_SIZE];
 uint8_t HistoryCount = 0;  // сколько точек заполнено
 uint8_t HistoryHead  = 0;  // куда писать следующую
 
 unsigned long SensorsLastUpdate = 0;
 
-// Состояние микроконтроллера для веб-страницы (обновляется вместе с датчиками)
-struct SystemInfo {
-  float    cpuLoad     = NAN;  // %, загрузка процессора за последние 15 сек
-  uint32_t cpuMHz      = 0;
-  uint32_t heapTotal   = 0;    // байт, оперативная память (куча)
-  uint32_t heapUsed    = 0;
-  uint32_t sketchUsed  = 0;    // байт, размер прошивки во флеше
-  uint32_t sketchTotal = 0;    // байт, размер раздела под прошивку
-};
-SystemInfo Sys;
+SystemInfo Sys;   // состояние микроконтроллера
 
 ///////////////////////////////////////////////////////
 void setup() {
   Serial.begin(115200);
+  Settings_Load();  // часовой пояс, пароль точки, Telegram — из памяти (или secrets.h)
   Wire.begin(I2C_SDA, I2C_SCL);
   delay(500);
 
@@ -95,6 +61,7 @@ void setup() {
 #endif
 
   RTC_Start();
+  Time_ApplyTimezone();
   BME280_Start();
   MHZ19B_Start();
   PMS9103M_Start();
@@ -135,6 +102,7 @@ void PerformanceModeLoop() {
   }
 
   TGBot_Handle();
+  Settings_Handle();  // отложенный перезапуск точки доступа после смены пароля
   FWUpdate_Handle();  // проверка новой прошивки на GitHub и установка по запросу
 }
 

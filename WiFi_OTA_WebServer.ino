@@ -2,14 +2,16 @@
 WebServer server(80);
 bool STA_WasConnected = false;
 
-// Домашняя сеть: имя и пароль хранятся в энергонезависимой памяти (Preferences "airbox": staSsid / staPass).
+// Домашняя сеть: имя и пароль хранятся в энергонезависимой памяти (Preferences NVS_NAMESPACE: staSsid / staPass).
 // Пока их не вводили на странице — берутся STA_SSID / STA_PASSWORD из secrets.h.
 String STA_Ssid, STA_Pass;
 unsigned long STA_ApplyAt = 0;  // != 0 — через сколько переподключиться к новой сети (после ответа странице)
+bool STA_ScanPaused = false;      // попытки подключения остановлены на время поиска сетей
+unsigned long STA_ScanAt = 0;     // когда начали поиск
 
 void WiFi_LoadCreds() {
   Preferences prefs;
-  prefs.begin("airbox", false);
+  prefs.begin(NVS_NAMESPACE, false);
   STA_Ssid = prefs.isKey("staSsid") ? prefs.getString("staSsid") : String(STA_SSID);
   STA_Pass = prefs.isKey("staPass") ? prefs.getString("staPass") : String(STA_PASSWORD);
   prefs.end();
@@ -17,6 +19,8 @@ void WiFi_LoadCreds() {
 
 void WiFi_Connect() {
   STA_WasConnected = false;
+  STA_ScanPaused = false;
+  WiFi.setAutoReconnect(true);
   WiFi.disconnect(false, false);
   if (STA_Ssid.length()) {
     Serial.printf("Connecting to \"%s\"...\n", STA_Ssid.c_str());
@@ -28,7 +32,7 @@ void WiFi_Connect() {
 // (если страница открыта через домашнюю сеть, после переподключения связь с ней пропадёт)
 void WiFi_SetCreds(const String& ssid, const String& pass) {
   Preferences prefs;
-  prefs.begin("airbox", false);
+  prefs.begin(NVS_NAMESPACE, false);
   prefs.putString("staSsid", ssid);
   prefs.putString("staPass", pass);
   prefs.end();
@@ -49,11 +53,41 @@ const char* WiFi_StaState() {
   }
 }
 
+// DNS-сервер в сети «AirBox»: на любое имя (airbox.local, airbox, что угодно) отвечает адресом платы 192.168.4.1.
+// Нужен, потому что многие телефоны в сети без интернета не находят адреса .local через mDNS.
+// Заодно телефон считает сеть «требующей входа» и сам открывает панель после подключения.
+DNSServer AP_Dns;
+
+// Поиск сетей (окно «Домашняя сеть»). Пока плата пытается подключиться к недоступной домашней сети, ядро ESP32
+// повторяет попытки без перерыва, а во время попытки Wi-Fi отказывается искать сети (или обрывает поиск).
+// Поэтому на время поиска попытки останавливаем (disconnect — ядро само не переподключается) и возобновляем после.
+
+int16_t WiFi_StartScan() {
+  if (WiFi.status() != WL_CONNECTED && STA_Ssid.length()) {
+    WiFi.setAutoReconnect(false);  // иначе ядро может тут же начать новую попытку
+    WiFi.disconnect(false, false);
+    STA_ScanPaused = true;
+    delay(50);  // дать прерваться текущей попытке подключения
+  }
+  STA_ScanAt = millis();
+  WiFi.scanDelete();
+  int16_t r = WiFi.scanNetworks(true);
+  if (r == WIFI_SCAN_FAILED) {  // попытка подключения ещё не успела прерваться — ещё раз
+    delay(200);
+    r = WiFi.scanNetworks(true);
+  }
+  Serial.println(r == WIFI_SCAN_FAILED ? "WiFi scan: failed to start" : "WiFi scan: started");
+  return r;
+}
+
 void WiFi_Start() {
+  WiFi.setHostname(HOSTNAME);  // имя AirBox в списке устройств роутера (задаётся до включения WiFi)
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  WiFi.softAP(AP_SSID, Ap_Pass.c_str());  // пароль — из памяти (Настройки → Точка доступа) или secrets.h
   Serial.print("AP \"" AP_SSID "\" started, IP: ");
   Serial.println(WiFi.softAPIP());
+  AP_Dns.setErrorReplyCode(DNSReplyCode::NoError);
+  AP_Dns.start(53, "*", WiFi.softAPIP());
 
   // Подключение к домашней сети не блокирует запуск: AirBox и страница работают и без неё
   WiFi.setAutoReconnect(true);
@@ -62,6 +96,15 @@ void WiFi_Start() {
 }
 
 void WiFi_Handle() {
+  AP_Dns.processNextRequest();
+  // поиск закончился (или завис дольше 25 с) — снова подключаемся к домашней сети.
+  // Не раньше чем через 3 с: страница может сразу запустить повторный поиск.
+  unsigned long sinceScan = millis() - STA_ScanAt;
+  if (STA_ScanPaused && ((sinceScan > 3000 && WiFi.scanComplete() != WIFI_SCAN_RUNNING) || sinceScan > 25000)) {
+    STA_ScanPaused = false;
+    WiFi.setAutoReconnect(true);
+    WiFi_Connect();
+  }
   if (STA_ApplyAt && (long)(millis() - STA_ApplyAt) >= 0) {
     STA_ApplyAt = 0;
     WiFi_Connect();
@@ -85,10 +128,10 @@ void WiFi_Sleep() {}
 void WiFi_Wake() {}
 
 ///////////////////////// OTA /////////////////////////
-// Порт "airbox" появится в Arduino IDE (Tools -> Port -> Network). Работает и в сети AirBox (192.168.4.1),
+// Порт HOSTNAME ("AirBox") появится в Arduino IDE (Tools -> Port -> Network). Работает и в сети AirBox (192.168.4.1),
 // и в домашней сети.
 void OTA_Start() {
-  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setHostname(HOSTNAME);
   ArduinoOTA.setPassword(OTA_PASSWORD);
 
   ArduinoOTA
@@ -114,7 +157,7 @@ void OTA_Start() {
       Serial.printf("OTA error[%u]: %s\n", error, msg);
     });
 
-  ArduinoOTA.begin();  // также запускает mDNS: http://airbox.local
+  ArduinoOTA.begin();  // также запускает mDNS: http://AirBox.local
   MDNS.addService("http", "tcp", 80);
 }
 
@@ -180,6 +223,7 @@ void WebServer_HandleData() {
   // домашняя сеть: имя, состояние, IP в ней (пароль странице не отдаётся)
   json += ",\"sta\":" + JsonStr(STA_Ssid);
   json += ",\"staSt\":\"" + String(WiFi_StaState()) + "\"";
+  json += ",\"tgSt\":" + String(TG_Status);  // для значка шестерёнки: бот не отвечает — жёлтая
   json += ",\"staIp\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("")) + "\"";
   json += "}";
   server.sendHeader("Cache-Control", "no-store");
@@ -231,13 +275,13 @@ void WebServer_HandleHistory() {
   server.send(200, "application/json", json);
 }
 
-// Поиск сетей для окна «Wi-Fi»: /wifi/scan?start — начать поиск, /wifi/scan — узнать результат.
+// Поиск сетей для окна «Wi-Fi»: /wifi/scan?start=1 — начать поиск, /wifi/scan — узнать результат.
+// Именно start=1: параметр без значения (?start) веб-сервер ESP32 отбрасывает, и поиск бы не запускался.
 // Поиск идёт в фоне (~3 с), страница спрашивает раз в секунду. Ответ: {"scanning":true} | {"failed":true} |
 // {"nets":[{"s":"имя","r":-60,"l":1},...]} — без повторов имён, от сильного сигнала к слабому, l — с паролем.
 void WebServer_HandleScan() {
   if (server.hasArg("start")) {
-    WiFi.scanDelete();
-    int r = WiFi.scanNetworks(true);
+    int r = WiFi_StartScan();
     server.send(200, "application/json", r == WIFI_SCAN_FAILED ? "{\"failed\":true}" : "{\"scanning\":true}");
     return;
   }
@@ -278,7 +322,13 @@ void WebServer_HandleScan() {
 }
 
 // Сохранение домашней сети со страницы: POST /wifi, поля ssid и pass (пустой пароль — открытая сеть)
+// или forget=1 — забыть сеть (AirBox остаётся только точкой доступа)
 void WebServer_HandleWifi() {
+  if (server.hasArg("forget")) {
+    WiFi_SetCreds("", "");
+    server.send(200, "text/plain", "forgotten");
+    return;
+  }
   String ssid = server.arg("ssid"), pass = server.arg("pass");
   if (ssid.length() < 1 || ssid.length() > 32 || (pass.length() && (pass.length() < 8 || pass.length() > 63))) {
     server.send(400, "text/plain", "bad ssid or password");
@@ -286,6 +336,48 @@ void WebServer_HandleWifi() {
   }
   WiFi_SetCreds(ssid, pass);
   server.send(200, "text/plain", "saved");
+}
+
+// Настройки (окно «Настройки»): без секретов — токен и пароль точки странице не отдаются
+static String SettingsJson() {
+  String s = "{\"tz\":" + JsonStr(Tz_Posix);
+  s += ",\"ap\":" + JsonStr(AP_SSID);
+  s += ",\"tg\":{\"token\":" + String(Tg_Token.length() ? "true" : "false");
+  s += ",\"chat\":\"" + String((long long)Tg_AllowedChat) + "\"";
+  s += ",\"st\":" + String(TG_Status) + "}}";
+  return s;
+}
+
+void WebServer_HandleGetSettings() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", SettingsJson());
+}
+
+// POST /settings меняет только переданные поля: tz | apPass | tgToken + tgChat | tgOff=1. В ответ — настройки.
+void WebServer_HandlePostSettings() {
+  String err;
+  if (server.hasArg("tz")) {
+    String tz = server.arg("tz");
+    tz.trim();
+    if (!Settings_SetTimezone(tz)) err = "bad timezone";
+  }
+  if (!err.length() && server.hasArg("apPass")) {
+    if (!Settings_SetApPassword(server.arg("apPass"))) err = "AP password: 8-63 characters";
+  }
+  if (!err.length() && (server.hasArg("tgToken") || server.hasArg("tgChat") || server.hasArg("tgOff"))) {
+    bool off = server.hasArg("tgOff");
+    String token = off ? String("") : server.arg("tgToken");
+    token.trim();
+    if (!off && !token.length()) token = Tg_Token;  // поле пустое — токен не меняем
+    String chatStr = server.arg("tgChat");
+    chatStr.trim();
+    int64_t chat = server.hasArg("tgChat") ? (int64_t)strtoll(chatStr.c_str(), nullptr, 10) : Tg_AllowedChat;
+    bool tokenOk = !token.length() || (token.indexOf(':') > 0 && token.length() >= 30 && token.length() <= 64);
+    if (!tokenOk) err = "bad token";
+    else Settings_SetTelegram(token, chat);
+  }
+  if (err.length()) { server.send(400, "text/plain", err); return; }
+  WebServer_HandleGetSettings();
 }
 
 void WebServer_Start() {
@@ -303,9 +395,25 @@ void WebServer_Start() {
   });
   server.on("/wifi/scan", HTTP_GET, WebServer_HandleScan);
   server.on("/wifi", HTTP_POST, WebServer_HandleWifi);
-  server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
+  server.on("/settings", HTTP_GET, WebServer_HandleGetSettings);
+  server.on("/settings", HTTP_POST, WebServer_HandlePostSettings);
+  // Чужой адрес (проверка интернета телефоном: /generate_204, /hotspot-detect.html и т. п.) — переадресация на панель.
+  // Так телефон после подключения к «AirBox» сам открывает страницу. Неизвестный путь на нашем адресе — 404.
+  server.onNotFound([]() {
+    String host = server.hostHeader();
+    int colon = host.indexOf(':');
+    if (colon >= 0) host = host.substring(0, colon);
+    bool ours = host == WiFi.softAPIP().toString() || host == WiFi.localIP().toString() ||
+                host.equalsIgnoreCase(HOSTNAME) || host.equalsIgnoreCase(HOSTNAME ".local");
+    if (!ours) {
+      server.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
+      server.send(302, "text/plain", "");
+      return;
+    }
+    server.send(404, "text/plain", "Not found");
+  });
   server.begin();
-  Serial.println("Web server: http://192.168.4.1");
+  Serial.println("Web server: http://" HOSTNAME ".local (http://192.168.4.1 in the AirBox network)");
 }
 
 void WebServer_Handle() {

@@ -3,8 +3,7 @@
 // После включения датчику нужно ~3 минуты на прогрев — первые показания неточные.
 MHZ19 MHZ19B;
 HardwareSerial& MHZ19B_Serial = Serial1;
-#define MHZ19B_RX_PIN 19  // к TX датчика
-#define MHZ19B_TX_PIN 20  // к RX датчика
+// пины MHZ19B_RX_PIN / MHZ19B_TX_PIN — в config.h
 
 void MHZ19B_Start() {
   MHZ19B_Serial.begin(9600, SERIAL_8N1, MHZ19B_RX_PIN, MHZ19B_TX_PIN);

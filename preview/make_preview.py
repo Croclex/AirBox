@@ -30,7 +30,7 @@ def fake(co2):
             "cpu": 7.4, "cpuMHz": 160, "heapUsed": 112640, "heapTotal": 327680,
             "flashUsed": 1426300, "flashTotal": 1966080,
             "fw": "1.0.0", "fwNew": None, "fwState": "",
-            "sta": "MyHome", "staSt": "ok", "staIp": "192.168.1.42"}
+            "sta": "MyHome", "staSt": "ok", "staIp": "192.168.1.42", "tgSt": 2}
     hist = {"time": times,
             "temperature": [round(23.2 + 0.2 * math.sin(i / 5), 1) for i in range(N)],
             "humidity": [round(40.5 + 0.5 * math.sin(i / 7), 1) for i in range(N)],
@@ -43,24 +43,33 @@ def fake(co2):
 
 def write_page(name, title, note, data, hist):
     # Подменяет fetch: GET /data и /history — тестовые данные, POST /fw/update — «установка началась»,
-    # /wifi/scan — список сетей через ~1.5 с, POST /wifi — «подключаюсь», через 3 с «подключено»
+    # /wifi/scan — список сетей через ~1.5 с (поиск запускает только ?start=…, как на плате), POST /wifi — «подключаюсь», через 3 с «подключено» (forget=1 — забыть),
+    # GET/POST /settings — настройки (часовой пояс, точка доступа, Telegram), POST меняет переданные поля
     mock = ('<script>/* ПРЕДПРОСМОТР: %s, данные подставлены вместо запросов к плате */\n'
-            '(function(){const D=%s,H=%s,N=%s;let scanAt=0;\n'
+            '(function(){const D=%s,H=%s,N=%s,S=%s;let scanAt=0;\n'
             'const J=v=>new Response(JSON.stringify(v),{headers:{"Content-Type":"application/json"}});\n'
             'window.fetch=async(u,o)=>{u=String(u);\n'
-            ' if(u.startsWith("/wifi/scan")){if(u.includes("start"))scanAt=Date.now();'
+            ' if(u.startsWith("/wifi/scan")){if(/[?&]start=/.test(u))scanAt=Date.now();else if(!scanAt)return J({failed:true});'
             'return J(Date.now()-scanAt<1500?{scanning:true}:{nets:N})}\n'
+            ' if(u==="/settings"){if(o&&o.method==="POST"){const p=new URLSearchParams(o.body);'
+            'if(p.has("tz"))S.tz=p.get("tz");if(p.has("tgOff")){S.tg.token=false;D.tgSt=0}'
+            'else if(p.has("tgChat")){S.tg.chat=p.get("tgChat");if(p.get("tgToken"))S.tg.token=true;D.tgSt=1;'
+            'setTimeout(()=>{D.tgSt=2},3000)}}S.tg.st=D.tgSt;return J(S)}\n'
+            ' if(u==="/wifi"&&new URLSearchParams(o.body).has("forget")){D.sta="";D.staSt="none";D.staIp="";return new Response("forgotten")}\n'
             ' if(u==="/wifi"){const p=new URLSearchParams(o.body);D.sta=p.get("ssid");D.staSt="connecting";D.staIp="";'
             'setTimeout(()=>{D.staSt="ok";D.staIp="192.168.1.57"},3000);return new Response("saved")}\n'
             ' if(o&&o.method==="POST"){D.fwState="installing";return new Response("installing",{status:202})}\n'
             ' return J(u.startsWith("/history")?H:D)};})();</script>\n'
-            % (note, json.dumps(data), json.dumps(hist), json.dumps(NETS, ensure_ascii=False)))
+            % (note, json.dumps(data), json.dumps(hist), json.dumps(NETS, ensure_ascii=False), json.dumps(SETTINGS)))
     i = html.index('<script>')  # до первого скрипта страницы
     page = html[:i] + mock + html[i:]
     page = page.replace('<title>AirBox</title>', '<title>AirBox · %s</title>' % title, 1)
     open(os.path.join(HERE, name), 'w', encoding='utf-8').write(page)
     return 'preview/' + name
 
+
+# настройки платы для окна «Настройки» (токен и пароль точки плата не отдаёт)
+SETTINGS = {"tz": "<+04>-4", "ap": "AirBox", "tg": {"token": True, "chat": "0", "st": 2}}
 
 written = []
 for co2 in CO2_VALUES:
