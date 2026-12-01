@@ -9,9 +9,10 @@
 // а если на странице задан разрешённый чат (Tg_AllowedChat) — только ему; остальным бот не отвечает.
 // Токен и разрешённый чат — в Settings.ino (меняются на странице: Настройки → Telegram-бот).
 //
-// Бот работает в loop(): короткий опрос (getUpdates без ожидания) раз в TG_POLL_PERIOD по одному
-// переиспользуемому TLS-соединению — запрос занимает доли секунды и не задерживает веб-страницу.
-// Долгое только первое рукопожатие (1–2 с) — при подключении и после обрыва связи.
+// Бот работает в сетевой задаче (NetTask.ino), а не в loop(): короткий опрос (getUpdates без ожидания)
+// раз в TG_POLL_PERIOD по переиспользуемому TLS-соединению. Ожидание ответа Telegram (при обрыве — до 8 с
+// плюс новое рукопожатие) задерживает только эту задачу, веб-страница отвечает сразу.
+// Токен, разрешённый чат, очередь уведомлений и время показаний общие с loop() — читаем их под SharedLock.
 
 bool    TG_Bot_Connected = false;
 uint8_t TG_Status = 0;          // для страницы: 0 выключен, 1 подключается, 2 на связи, 3 неверный токен, 4 нет связи
@@ -19,6 +20,7 @@ int64_t TG_NotifyChat = 0;      // 0 — боту ещё никто не пис�
 int64_t TG_LastUpdateId = 0;    // последнее обработанное сообщение (offset для getUpdates)
 String  TG_Outbox = "";         // уведомления, ждущие отправки
 bool    TGBot_Retry = false;    // подключиться сразу, не дожидаясь паузы (после смены токена)
+volatile bool TGBot_ResetRequested = false;  // страница сменила токен — сбросить соединение (делает сама задача)
 uint8_t TG_Failures = 0;        // ошибок связи подряд: первые повторы — быстрые
 
 // TG_POLL_PERIOD / TG_RETRY_PERIOD — в config.h
@@ -27,7 +29,9 @@ static String Fmt(float v, uint8_t decimals) { return isnan(v) ? String("—") :
 static String Fmt(int v) { return v < 0 ? String("—") : String(v); }
 
 String TGBot_BuildEnvironmentText() {
-  return "AirBox · " + Data.updatedAt + "\n"
+  String updatedAt;
+  { SharedLock lock; updatedAt = Data.updatedAt; }
+  return "AirBox · " + updatedAt + "\n"
          "Температура: " + Fmt(Data.temperature, 1) + " °C\n"
          "Влажность: " + Fmt(Data.humidity, 0) + " %\n"
          "Давление: " + Fmt(Data.pressure, 0) + " мм рт. ст.\n"
@@ -47,16 +51,27 @@ static void TGBot_LoadChat() {
   prefs.end();
 }
 
-// Новый токен со страницы: переподключиться с ним при следующем вызове TGBot_Handle
+// Новый токен со страницы (вызывается из loop()): сетевая задача переподключится с ним сама
 void TGBot_Reset() {
-  TG_Bot_Connected = false;
-  TG_LastUpdateId = 0;
-  TG_Status = Tg_Token.length() ? 1 : 0;
-  TGBot_Retry = true;
+  bool on;
+  { SharedLock lock; on = Tg_Token.length() > 0; }
+  TG_Status = on ? 1 : 0;
+  TGBot_ResetRequested = true;
+}
+
+static String TG_Token() {
+  SharedLock lock;
+  return Tg_Token;
+}
+
+static int64_t TG_AllowedChat() {
+  SharedLock lock;
+  return Tg_AllowedChat;
 }
 
 // Поставить уведомление в очередь: уйдёт, как только бот будет на связи
 void TGBot_Notify(const String& text) {
+  SharedLock lock;
   if (!Tg_Token.length()) return;  // бот выключен — копить незачем
   if (TG_Outbox.length()) TG_Outbox += "\n\n";
   TG_Outbox += text;
@@ -77,7 +92,7 @@ static int TG_Request(const char* method, const String& json, String& body) {
   http.setTimeout(8000);
   http.setReuse(true);  // соединение переиспользуется между опросами — TLS-рукопожатие только изредка
   int code = -1;
-  if (http.begin(client, String("https://api.telegram.org/bot") + Tg_Token + "/" + method)) {
+  if (http.begin(client, String("https://api.telegram.org/bot") + TG_Token() + "/" + method)) {
     http.addHeader("Content-Type", "application/json");
     code = http.POST(json);
     body = code > 0 ? http.getString() : String();
@@ -169,15 +184,29 @@ static bool TG_Connect() {
 // Отправить очередь сейчас (если бот на связи и чат известен)
 void TGBot_Flush() {
   TGBot_LoadChat();
-  int64_t chat = Tg_AllowedChat ? Tg_AllowedChat : TG_NotifyChat;
-  if (!TG_Bot_Connected || chat == 0 || TG_Outbox.length() == 0) return;
-  if (TG_SendMessage(chat, TG_Outbox)) TG_Outbox = "";
+  int64_t allowed = TG_AllowedChat();
+  int64_t chat = allowed ? allowed : TG_NotifyChat;
+  String out;
+  { SharedLock lock; out = TG_Outbox; }
+  if (!TG_Bot_Connected || chat == 0 || out.length() == 0) return;
+  if (!TG_SendMessage(chat, out)) return;
+  // пока отправляли, могли добавиться новые уведомления — убираем только отправленное
+  SharedLock lock;
+  TG_Outbox.remove(0, out.length());
+  if (TG_Outbox.startsWith("\n\n")) TG_Outbox.remove(0, 2);
 }
 
 void TGBot_Handle() {
   static unsigned long lastAction = 0;
   static unsigned long wifiUpAt = 0;  // когда подключились к домашней сети; 0 — не подключены
-  if (!Tg_Token.length()) { TG_Status = 0; return; }  // бот выключен
+  if (TGBot_ResetRequested) {  // новый токен со страницы
+    TGBot_ResetRequested = false;
+    TG_Bot_Connected = false;
+    TG_LastUpdateId = 0;
+    TG_Failures = 0;
+    TGBot_Retry = true;
+  }
+  if (!TG_Token().length()) { TG_Status = 0; return; }  // бот выключен
   if (WiFi.status() != WL_CONNECTED) {
     if (TG_Status == 2) TG_Status = 1;
     TG_Bot_Connected = false;
@@ -210,8 +239,10 @@ void TGBot_Handle() {
 }
 
 String TGBot_VersionText() {
+  String latest;
+  { SharedLock lock; latest = FW_LatestVersion; }
   String s = "Прошивка AirBox v" FW_VERSION;
-  if (FW_LatestVersion.length()) s += "\nДоступна v" + FW_LatestVersion + " — /update, чтобы установить";
+  if (latest.length()) s += "\nДоступна v" + latest + " — /update, чтобы установить";
   else s += "\nЭто последняя версия";
   return s;
 }
@@ -222,7 +253,8 @@ void TGBot_ReadMessages() {
   if (!TG_GetMessage(chat, text)) return;
 
   // задан разрешённый чат — остальным не отвечаем
-  if (Tg_AllowedChat && chat != Tg_AllowedChat) {
+  int64_t allowed = TG_AllowedChat();
+  if (allowed && chat != allowed) {
     Serial.printf("Telegram: ignored message from chat %lld\n", (long long)chat);
     return;
   }
@@ -247,9 +279,9 @@ void TGBot_ReadMessages() {
     FWUpdate_Check(false);  // свежая информация с GitHub; ответ ниже и есть уведомление
     reply = TGBot_VersionText();
   } else if (text == "/update") {
-    if (FW_LatestVersion.length() == 0) FWUpdate_Check(false);
+    if (!FWUpdate_Available()) FWUpdate_Check(false);
     if (FWUpdate_Request()) reply = "";  // ответит сама установка: «⏳ Устанавливаю…»
-    else if (FW_State == "installing") reply = "Установка уже идёт";
+    else if (FWUpdate_Installing()) reply = "Установка уже идёт";
     else reply = "Новой прошивки нет, установлена последняя: v" FW_VERSION;
   } else {
     reply = "Не знаю такой команды. /help — список команд";

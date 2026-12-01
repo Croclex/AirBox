@@ -7,7 +7,7 @@
 // ============================================================================
 #include <Arduino.h>
 
-#define FW_VERSION "1.0.1"        // версия прошивки; перед релизом увеличить, тег на GitHub — "v1.0.1" (см. FW_Update.ino)
+#define FW_VERSION "1.0.6"        // версия прошивки; перед релизом увеличить, тег на GitHub — "v1.0.6" (см. FW_Update.ino)
 #define HOSTNAME "AirBox"         // панель: http://AirBox.local (регистр не важен); то же имя — у порта OTA в Arduino IDE и в роутере
 #define NVS_NAMESPACE "airbox"    // раздел энергонезависимой памяти (Preferences) для всех сохраняемых настроек
 
@@ -93,6 +93,16 @@ struct SystemInfo {
 // Общие переменные (определены в .ino-файлах, объявлены здесь, чтобы порядок
 // склейки файлов Arduino IDE не мешал)
 // ---------------------------------------------------------------------------
+// Telegram и обновление прошивки работают в отдельной задаче FreeRTOS (NetTask.ino), чтобы ожидание ответа
+// от интернета не задерживало веб-страницу. Строки (String) и 64-битные числа, которые читают и loop(),
+// и эта задача, трогаем только под общим замком: { SharedLock lock; ... }. Под замком — никаких сетевых запросов.
+#define NET_TASK_STACK 16384  // стек задачи: TLS-рукопожатие, разбор JSON, загрузка прошивки
+extern SemaphoreHandle_t Shared_Mutex;
+struct SharedLock {
+  SharedLock()  { xSemaphoreTakeRecursive(Shared_Mutex, portMAX_DELAY); }
+  ~SharedLock() { xSemaphoreGiveRecursive(Shared_Mutex); }
+};
+
 extern SensorData Data;
 extern SystemInfo Sys;
 extern String FW_LatestVersion, FW_State;

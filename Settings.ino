@@ -53,8 +53,11 @@ bool Settings_SetTelegram(const String& token, int64_t allowedChat) {
   prefs.putString("tgToken", token);
   prefs.putLong64("tgAllow", allowedChat);
   prefs.end();
-  Tg_Token = token;
-  Tg_AllowedChat = allowedChat;
+  {
+    SharedLock lock;
+    Tg_Token = token;
+    Tg_AllowedChat = allowedChat;
+  }
   TGBot_Reset();
   Serial.println(token.length() ? "Telegram settings changed" : "Telegram bot disabled");
   return true;

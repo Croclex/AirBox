@@ -87,6 +87,10 @@ void WiFi_Start() {
   // радио дремлет между маяками роутера, и ответы точки AirBox приходят с задержками
   // в сотни миллисекунд — страница грузится долго, соединения рвутся. Плата питается от сети, экономить незачем.
   WiFi.setSleep(false);
+  // IPv6 (локальный адрес fe80::…) — ради быстрого http://AirBox.local. Браузер спрашивает у mDNS сразу
+  // IPv4- и IPv6-адрес и ждёт оба ответа; без IPv6 плата на второй вопрос молчит, и поиск висит 5 секунд.
+  WiFi.enableIPv6();
+  WiFi.softAPenableIPv6();
   WiFi.softAP(AP_SSID, Ap_Pass.c_str());  // пароль — из памяти (Настройки → Точка доступа) или secrets.h
   Serial.print("AP \"" AP_SSID "\" started, IP: ");
   Serial.println(WiFi.softAPIP());
@@ -196,6 +200,7 @@ static String JsonStr(const String& v) {
 void WebServer_HandleData() {
   String json;
   json.reserve(520);
+  SharedLock lock;  // время показаний и сведения о прошивке пишет и сетевая задача; строим ответ без сетевых запросов
   json  = "{\"time\":\"" + Data.updatedAt + "\"";
   json += ",\"temperature\":" + JsonNum(Data.temperature, 1);
   json += ",\"humidity\":" + JsonNum(Data.humidity, 1);
@@ -336,6 +341,7 @@ void WebServer_HandleWifi() {
 
 // Настройки (окно «Настройки»): без секретов — токен и пароль точки странице не отдаются
 static String SettingsJson() {
+  SharedLock lock;
   String s = "{\"tz\":" + JsonStr(Tz_Posix);
   s += ",\"ap\":" + JsonStr(AP_SSID);
   s += ",\"tg\":{\"token\":" + String(Tg_Token.length() ? "true" : "false");
@@ -364,10 +370,13 @@ void WebServer_HandlePostSettings() {
     bool off = server.hasArg("tgOff");
     String token = off ? String("") : server.arg("tgToken");
     token.trim();
-    if (!off && !token.length()) token = Tg_Token;  // поле пустое — токен не меняем
+    String oldToken;
+    int64_t oldChat;
+    { SharedLock lock; oldToken = Tg_Token; oldChat = Tg_AllowedChat; }
+    if (!off && !token.length()) token = oldToken;  // поле пустое — токен не меняем
     String chatStr = server.arg("tgChat");
     chatStr.trim();
-    int64_t chat = server.hasArg("tgChat") ? (int64_t)strtoll(chatStr.c_str(), nullptr, 10) : Tg_AllowedChat;
+    int64_t chat = server.hasArg("tgChat") ? (int64_t)strtoll(chatStr.c_str(), nullptr, 10) : oldChat;
     bool tokenOk = !token.length() || (token.indexOf(':') > 0 && token.length() >= 30 && token.length() <= 64);
     if (!tokenOk) err = "bad token";
     else Settings_SetTelegram(token, chat);

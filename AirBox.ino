@@ -47,8 +47,11 @@ unsigned long SensorsLastUpdate = 0;
 
 SystemInfo Sys;   // состояние микроконтроллера
 
+SemaphoreHandle_t Shared_Mutex = nullptr;  // замок для данных, общих с сетевой задачей (см. config.h)
+
 ///////////////////////////////////////////////////////
 void setup() {
+  Shared_Mutex = xSemaphoreCreateRecursiveMutex();  // до всего остального: замок нужен уже в Settings_Load / FWUpdate_Start
   Serial.begin(115200);
   Settings_Load();  // часовой пояс, пароль точки, Telegram — из памяти (или secrets.h)
   Wire.begin(I2C_SDA, I2C_SCL);
@@ -70,6 +73,7 @@ void setup() {
   WebServer_Start();
   OTA_Start();
   FWUpdate_Start();
+  NetTask_Start();  // Telegram-бот и проверка прошивки — в своей задаче, не задерживают веб-страницу
 
   // Размер прошивки и раздела не меняется во время работы — считаем один раз
   Sys.cpuMHz      = ESP.getCpuFreqMHz();
@@ -101,9 +105,8 @@ void PerformanceModeLoop() {
     UpdateSensors();
   }
 
-  TGBot_Handle();
   Settings_Handle();  // отложенный перезапуск точки доступа после смены пароля
-  FWUpdate_Handle();  // проверка новой прошивки на GitHub и установка по запросу
+  // TGBot_Handle() и FWUpdate_Handle() работают в сетевой задаче (NetTask.ino)
 }
 
 void UpdateSensors() {
@@ -111,7 +114,8 @@ void UpdateSensors() {
   BME280_UpdateData();
   MHZ19B_UpdateCO2();
   PMS9103M_UpdateData();
-  Data.updatedAt = RTC_FormatNow();
+  String now = RTC_FormatNow();
+  { SharedLock lock; Data.updatedAt = now; }
   History_Add();
   System_Update();
 }

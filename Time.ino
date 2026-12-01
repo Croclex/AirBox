@@ -92,7 +92,9 @@ void Time_ChangeTimezone(const String& tz) {
     localtime_r(&utc, &local);
     RTC_Write(local);
   }
-  Data.updatedAt = RTC_FormatNow();
+  String now = RTC_FormatNow();
+  SharedLock lock;
+  Data.updatedAt = now;
 }
 
 // Вызывать в loop(): при получении времени из интернета записывает его в DS3231

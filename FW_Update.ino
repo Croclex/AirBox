@@ -15,7 +15,8 @@
 String FW_LatestVersion = "";  // версия новее текущей, найденная на GitHub; "" — обновлений нет
 String FW_LatestUrl     = "";  // ссылка на .bin этой версии
 String FW_State         = "";  // "" | "installing" | "failed" — для веб-страницы
-bool   FW_InstallRequested = false;  // установку запускаем из loop(), а не из обработчика запроса
+volatile bool FW_InstallRequested = false;  // установку запускает сетевая задача, а не обработчик запроса
+// FW_LatestVersion / FW_LatestUrl / FW_State читает и страница (loop()) — менять и читать только под SharedLock
 
 static bool FW_RepoConfigured() {
   return strlen(GH_REPO) > 0 && strstr(GH_REPO, "your-login") == nullptr;
@@ -99,13 +100,19 @@ bool FWUpdate_Check(bool notify) {
 
   if (tag.length() && url.length() && FW_Compare(tag, FW_VERSION) > 0) {
     String ver = FW_StripV(tag);
-    if (ver != FW_LatestVersion) {  // сообщаем об одной версии один раз
+    bool isNew;
+    {
+      SharedLock lock;
+      isNew = ver != FW_LatestVersion;  // сообщаем об одной версии один раз
       FW_LatestVersion = ver;
       FW_LatestUrl = url;
+    }
+    if (isNew) {
       Serial.println("Firmware update available: v" + ver);
       if (notify) TGBot_Notify("🆕 Доступна прошивка v" + ver + " (сейчас v" FW_VERSION ").\n/update — установить");
     }
   } else {
+    SharedLock lock;
     FW_LatestVersion = "";
     FW_LatestUrl = "";
   }
@@ -114,15 +121,21 @@ bool FWUpdate_Check(bool notify) {
 
 // Скачивает и ставит FW_LatestUrl; при успехе плата перезагружается (возврата нет)
 void FWUpdate_Install() {
-  if (FW_LatestUrl.length() == 0) return;
-  FW_State = "installing";
-  Serial.println("Firmware update: installing v" + FW_LatestVersion);
-  TGBot_Notify("⏳ Устанавливаю прошивку v" + FW_LatestVersion + ", AirBox перезагрузится");
+  String ver, url;
+  {
+    SharedLock lock;
+    ver = FW_LatestVersion;
+    url = FW_LatestUrl;
+    if (url.length()) FW_State = "installing";
+  }
+  if (url.length() == 0) return;
+  Serial.println("Firmware update: installing v" + ver);
+  TGBot_Notify("⏳ Устанавливаю прошивку v" + ver + ", AirBox перезагрузится");
   TGBot_Flush();  // сообщение — до начала загрузки: после неё сразу перезагрузка
 
   Preferences prefs;
   prefs.begin(NVS_NAMESPACE, false);
-  prefs.putString("fwPending", FW_LatestVersion);
+  prefs.putString("fwPending", ver);
   prefs.end();
 
   NetworkClientSecure client;
@@ -136,19 +149,19 @@ void FWUpdate_Install() {
     lastPct = pct;
   });
 
-  t_httpUpdate_return r = httpUpdate.update(client, FW_LatestUrl);
+  t_httpUpdate_return r = httpUpdate.update(client, url);
 
   // сюда попадаем только при ошибке
   prefs.begin(NVS_NAMESPACE, false);
   prefs.remove("fwPending");
   prefs.end();
-  FW_State = "failed";
+  { SharedLock lock; FW_State = "failed"; }
   String err = r == HTTP_UPDATE_NO_UPDATES ? String("no update") : httpUpdate.getLastErrorString();
   Serial.println("Firmware update failed: " + err);
-  TGBot_Notify("❌ Не удалось установить v" + FW_LatestVersion + ": " + err);
+  TGBot_Notify("❌ Не удалось установить v" + ver + ": " + err);
 }
 
-// Вызывать в loop()
+// Вызывает сетевая задача (NetTask.ino)
 // Первая проверка — вскоре после подключения к домашней сети (пауза: сразу после получения IP сеть ещё не готова),
 // дальше раз в FW_CHECK_PERIOD. Неудачная проверка повторяется через FW_RETRY_PERIOD.
 void FWUpdate_Handle() {
@@ -171,7 +184,18 @@ void FWUpdate_Handle() {
 
 // Запрос установки (Telegram /update или кнопка на странице). false — ставить нечего
 bool FWUpdate_Request() {
+  SharedLock lock;
   if (FW_LatestVersion.length() == 0 || FW_State == "installing") return false;
   FW_InstallRequested = true;
   return true;
+}
+
+bool FWUpdate_Available() {
+  SharedLock lock;
+  return FW_LatestVersion.length() > 0;
+}
+
+bool FWUpdate_Installing() {
+  SharedLock lock;
+  return FW_State == "installing";
 }
