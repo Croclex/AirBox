@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Достаёт страницу из index_html.h и пишет:
+  ../index_html_gz.h       — страница, сжатая gzip, для прошивки (плата отдаёт её с Content-Encoding: gzip).
+                             Запускать после КАЖДОЙ правки index_html.h, иначе в прошивку попадёт старая страница.
   ../index.html            — страница как есть (без данных: «нет связи»)
   co2_<ppm>.html           — та же страница с подставленными показаниями, CO2 задан жёстко.
   fw_update.html           — на GitHub «найдена» прошивка FW_NEW: плашка «Доступна прошивка».
                              Кнопка «Установить» работает: после подтверждения плашка показывает установку.
 Запуск: python3 preview/make_preview.py  (из папки скетча или из preview/)
 """
-import json, math, os
+import gzip, json, math, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKETCH = os.path.dirname(HERE)
@@ -19,6 +21,27 @@ NETS = [{"s": "MyHome", "r": -48, "l": 1}, {"s": "MyHome_5G", "r": -63, "l": 1},
 src = open(os.path.join(SKETCH, 'index_html.h'), encoding='utf-8').read()
 html = src[src.index('R"HTML(') + 7:src.index(')HTML"')]
 open(os.path.join(SKETCH, 'index.html'), 'w', encoding='utf-8').write(html)
+
+
+def write_gz_header():
+    raw = html.encode('utf-8')
+    gz = gzip.compress(raw, compresslevel=9, mtime=0)  # mtime=0 — одинаковый результат при одинаковой странице
+    h = 2166136261  # FNV-1a, как PageHash в прошивке раньше: версия страницы для /data
+    for b in raw:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    rows = [', '.join('0x%02x' % b for b in gz[i:i + 20]) for i in range(0, len(gz), 20)]
+    out = ('#pragma once\n'
+           '// СГЕНЕРИРОВАНО preview/make_preview.py из index_html.h — не править вручную.\n'
+           '// Страница, сжатая gzip: %d байт вместо %d. Браузер распаковывает её сам.\n'
+           '#include <pgmspace.h>\n\n'
+           '#define INDEX_HTML_VERSION 0x%08xUL  // контрольная сумма несжатой страницы (FNV-1a)\n'
+           'const size_t INDEX_HTML_GZ_LEN = %d;\n'
+           'const uint8_t INDEX_HTML_GZ[] PROGMEM = {\n  %s\n};\n') % (len(gz), len(raw), h, len(gz), ',\n  '.join(rows))
+    open(os.path.join(SKETCH, 'index_html_gz.h'), 'w', encoding='utf-8').write(out)
+    return len(gz), len(raw)
+
+
+gz_len, raw_len = write_gz_header()
 
 N = 40  # точек истории, как HISTORY_SIZE в прошивке
 times = ['%02d:%02d' % (14, 20 + i * 15 // 60) for i in range(N)]
@@ -80,4 +103,4 @@ data, hist = fake(900)
 data["fwNew"] = FW_NEW
 written.append(write_page('fw_update.html', 'обновление', 'доступна прошивка v' + FW_NEW, data, hist))
 
-print('index.html + ' + ', '.join(written))
+print('index_html_gz.h (%d -> %d bytes), index.html + ' % (raw_len, gz_len) + ', '.join(written))

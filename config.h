@@ -7,7 +7,7 @@
 // ============================================================================
 #include <Arduino.h>
 
-#define FW_VERSION "0.0.9"        // версия прошивки; перед релизом увеличить, тег на GitHub — "v1.0.1" (см. FW_Update.ino)
+#define FW_VERSION "1.0.1"        // версия прошивки; перед релизом увеличить, тег на GitHub — "v1.0.1" (см. FW_Update.ino)
 #define HOSTNAME "AirBox"         // панель: http://AirBox.local (регистр не важен); то же имя — у порта OTA в Arduino IDE и в роутере
 #define NVS_NAMESPACE "airbox"    // раздел энергонезависимой памяти (Preferences) для всех сохраняемых настроек
 

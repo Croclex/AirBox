@@ -28,7 +28,7 @@
 #include <ArduinoJson.h>  // 6.x: ответы GitHub и Telegram
 #include "config.h"   // пины, периоды, версия прошивки и т. п.
 #include "secrets.h"
-#include "index_html.h"
+#include "index_html_gz.h"  // страница (сжатая); исходник — index_html.h, сжимает preview/make_preview.py
 
 #if !ARDUINO_USB_CDC_ON_BOOT
 #error "Включите Tools -> USB CDC On Boot: Enabled (UART0 используется датчиком PMS9103M)"

@@ -83,9 +83,14 @@ int16_t WiFi_StartScan() {
 void WiFi_Start() {
   WiFi.setHostname(HOSTNAME);  // имя AirBox в списке устройств роутера (задаётся до включения WiFi)
   WiFi.mode(WIFI_AP_STA);
+  // Энергосбережение радио выключено. По умолчанию ядро включает его (WIFI_PS_MIN_MODEM):
+  // радио дремлет между маяками роутера, и ответы точки AirBox приходят с задержками
+  // в сотни миллисекунд — страница грузится долго, соединения рвутся. Плата питается от сети, экономить незачем.
+  WiFi.setSleep(false);
   WiFi.softAP(AP_SSID, Ap_Pass.c_str());  // пароль — из памяти (Настройки → Точка доступа) или secrets.h
   Serial.print("AP \"" AP_SSID "\" started, IP: ");
   Serial.println(WiFi.softAPIP());
+  Serial.printf("WiFi power save: %s\n", WiFi.getSleep() == WIFI_PS_NONE ? "off" : "ON");
   AP_Dns.setErrorReplyCode(DNSReplyCode::NoError);
   AP_Dns.start(53, "*", WiFi.softAPIP());
 
@@ -162,20 +167,11 @@ void OTA_Start() {
 }
 
 ///////////////////////// Веб-сервер /////////////////////////
-// HTML страницы — в index_html.h
+// HTML страницы — в index_html.h; в прошивку попадает его сжатая копия index_html_gz.h (preview/make_preview.py)
 
-// Версия страницы = контрольная сумма её HTML (FNV-1a). Меняется только при изменении index_html.h.
+// Версия страницы = контрольная сумма её HTML (FNV-1a, считает make_preview.py). Меняется только при изменении страницы.
 // Страница запоминает версию из первого ответа /data; если после OTA пришла другая — предлагает обновиться.
-uint32_t PageVersion = 0;
-
-static uint32_t PageHash(const char* s) {
-  uint32_t h = 2166136261UL;
-  while (*s) {
-    h ^= (uint8_t)*s++;
-    h *= 16777619UL;
-  }
-  return h;
-}
+const uint32_t PageVersion = INDEX_HTML_VERSION;
 
 static String JsonNum(float v, uint8_t decimals) {
   return isnan(v) ? String("null") : String(v, (unsigned int)decimals);
@@ -381,10 +377,11 @@ void WebServer_HandlePostSettings() {
 }
 
 void WebServer_Start() {
-  PageVersion = PageHash(INDEX_HTML);
   server.on("/", HTTP_GET, []() {
     server.sendHeader("Cache-Control", "no-cache");  // после «Да» браузер обязательно возьмёт новую страницу
-    server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+    // Сжатая страница: втрое меньше данных по Wi-Fi. gzip понимают все браузеры, распаковывают сами.
+    server.sendHeader("Content-Encoding", "gzip");
+    server.send_P(200, "text/html; charset=utf-8", (const char*)INDEX_HTML_GZ, INDEX_HTML_GZ_LEN);
   });
   server.on("/data", HTTP_GET, WebServer_HandleData);
   server.on("/history", HTTP_GET, WebServer_HandleHistory);
