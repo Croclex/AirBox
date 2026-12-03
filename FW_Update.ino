@@ -119,6 +119,28 @@ bool FWUpdate_Check(bool notify) {
   return true;
 }
 
+static volatile int FW_Done = 0, FW_Total = 0;  // прогресс загрузки, байт — для текста ошибки
+
+// Понятный текст ошибки установки. Своя расшифровка, потому что httpUpdate.getLastErrorString() почти
+// всегда пишет «Update error: Aborted»: после сбоя ядро вызывает Update.abort(), и тот затирает настоящую причину.
+static String FW_ErrorText(int code) {
+  if (code < 0) return httpUpdate.getLastErrorString();  // ошибки HTTP (нет связи, 404 и т.п.) так не затираются
+  String progress = FW_Total > 0 ? " (скачано " + String(FW_Done / 1024) + " из " + String(FW_Total / 1024) + " КБ)" : String("");
+  switch (code) {
+    case UPDATE_ERROR_STREAM:     return "загрузка оборвалась: данные перестали приходить" + progress;
+    case UPDATE_ERROR_WRITE:      return "ошибка записи во флеш" + progress;
+    case UPDATE_ERROR_ERASE:      return "ошибка стирания флеша";
+    case UPDATE_ERROR_READ:       return "ошибка чтения флеша";
+    case UPDATE_ERROR_SPACE:      return "прошивка не помещается в раздел";
+    case UPDATE_ERROR_SIZE:       return "неверный размер файла";
+    case UPDATE_ERROR_MAGIC_BYTE: return "файл не похож на прошивку ESP32";
+    case UPDATE_ERROR_ACTIVATE:   return "не удалось переключиться на новую прошивку";
+    case UPDATE_ERROR_NO_PARTITION: return "нет раздела для обновления (нужна схема разделов с OTA)";
+    case UPDATE_ERROR_ABORT:      return "загрузка прервана" + progress;
+    default:                      return "ошибка обновления " + String(code) + progress;
+  }
+}
+
 // Скачивает и ставит FW_LatestUrl; при успехе плата перезагружается (возврата нет)
 void FWUpdate_Install() {
   String ver, url;
@@ -126,7 +148,7 @@ void FWUpdate_Install() {
     SharedLock lock;
     ver = FW_LatestVersion;
     url = FW_LatestUrl;
-    if (url.length()) FW_State = "installing";
+    FW_State = url.length() ? "installing" : "";
   }
   if (url.length() == 0) return;
   Serial.println("Firmware update: installing v" + ver);
@@ -138,25 +160,36 @@ void FWUpdate_Install() {
   prefs.putString("fwPending", ver);
   prefs.end();
 
-  NetworkClientSecure client;
-  client.useBuiltinCACertBundle();
-  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // github.com -> objects.githubusercontent.com
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // github.com -> release-assets.githubusercontent.com
   httpUpdate.rebootOnUpdate(true);
   httpUpdate.onProgress([](int done, int total) {
-    static int lastPct = -1;
     int pct = total > 0 ? done * 100 / total : 0;
-    if (pct / 10 != lastPct / 10) Serial.printf("Firmware update: %d%%\n", pct);
-    lastPct = pct;
+    if (FW_Total == 0 || pct / 10 != FW_Done * 10 / FW_Total) Serial.printf("Firmware update: %d%%\n", pct);
+    FW_Done = done;
+    FW_Total = total;
   });
 
-  t_httpUpdate_return r = httpUpdate.update(client, url);
+  // При слабом Wi-Fi загрузка 1,5 МБ может оборваться посередине — тогда пробуем ещё раз (каждый раз с начала)
+  String err;
+  for (int attempt = 1; attempt <= FW_INSTALL_ATTEMPTS; attempt++) {
+    FW_Done = FW_Total = 0;
+    NetworkClientSecure client;
+    client.useBuiltinCACertBundle();
+    t_httpUpdate_return r = httpUpdate.update(client, url);  // при успехе плата перезагружается и сюда не возвращается
+    if (r == HTTP_UPDATE_NO_UPDATES) { err = "no update"; break; }
+    err = FW_ErrorText(httpUpdate.getLastError());
+    Serial.printf("Firmware update: attempt %d/%d failed: %s\n", attempt, FW_INSTALL_ATTEMPTS, err.c_str());
+    // повторять имеет смысл только обрыв связи; ошибка записи во флеш или неверный файл повтором не лечатся
+    bool network = httpUpdate.getLastError() < 0 || httpUpdate.getLastError() == UPDATE_ERROR_STREAM;
+    if (!network || attempt == FW_INSTALL_ATTEMPTS) break;
+    delay(3000);
+  }
 
   // сюда попадаем только при ошибке
   prefs.begin(NVS_NAMESPACE, false);
   prefs.remove("fwPending");
   prefs.end();
   { SharedLock lock; FW_State = "failed"; }
-  String err = r == HTTP_UPDATE_NO_UPDATES ? String("no update") : httpUpdate.getLastErrorString();
   Serial.println("Firmware update failed: " + err);
   TGBot_Notify("❌ Не удалось установить v" + ver + ": " + err);
 }
@@ -187,6 +220,7 @@ bool FWUpdate_Request() {
   SharedLock lock;
   if (FW_LatestVersion.length() == 0 || FW_State == "installing") return false;
   FW_InstallRequested = true;
+  FW_State = "installing";  // сразу, а не когда сетевая задача возьмётся: иначе страница ещё видит прошлый "failed"
   return true;
 }
 

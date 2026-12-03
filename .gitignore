@@ -4,3 +4,6 @@ secrets.h
 # Служебные файлы
 .DS_Store
 build/
+make_favicon.py
+Image.png
+
