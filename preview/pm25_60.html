@@ -47,11 +47,9 @@ document.documentElement.lang=l==='en'?'en':'ru'})();
 :root{--page:var(--bg)}
 :root[data-air=ok]{--page:#d8f3e2;--muted:#575e6e}
 :root[data-air=warn]{--page:#fdf0c0;--muted:#575e6e}
-:root[data-theme=light][data-air=danger]{--page:#c63a32;--text:#2a1214;--muted:#4a2a2c;--glass:rgba(255,255,255,.75);
- --danger:176,16,30;--ok:14,122,62}  /* тревожный красный, не розовый; карточки плотнее, цвета темнее — чтобы читались */
-[data-theme=light][data-air=danger] :is(h1,h2,.upd,.ver,#status .err){color:#fff}  /* текст прямо на красном фоне */
 :root[data-theme=dark][data-air=ok]{--page:#08261a;--muted:#a3a9b6}
 :root[data-theme=dark][data-air=warn]{--page:#2b2406;--muted:#a3a9b6}
+/* Красный уровень — только в тёмной теме: светлую на это время скрипт заменяет тёмной (applyTheme) */
 :root[data-theme=dark][data-air=danger]{--page:#330c12;--muted:#a3a9b6}
 body{margin:0;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--page);color:var(--text);
  transition:background .6s ease,color .3s ease}
@@ -64,6 +62,7 @@ h1{margin:8px 0 2px;font-size:1.6rem;grid-column:2;text-align:center}
  display:inline-flex;align-items:center;justify-content:center;  /* значок точно по центру */
  font-size:1.2rem;line-height:1;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.08);transition:transform .2s ease}
 .theme:hover{transform:scale(1.08)}
+.theme:disabled{opacity:.4;pointer-events:none}  /* смена темы недоступна при красном уровне */
 /* Солнце / луна / «文» — SVG, а не символы шрифта: положение не зависит от шрифта и не превращается в эмодзи */
 .theme svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 [data-theme=dark] .theme svg{filter:drop-shadow(0 0 4px rgba(var(--c),.8))}
@@ -155,23 +154,20 @@ h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mu
 .tip.on{opacity:1}
 /* Фон (обе темы): светящиеся частицы поднимаются снизу вверх (частицы создаёт JS).
    Цвет = худший уровень по CO2 и PM, как у фона страницы (data-lv ставит bgSetAir()), на 50% прозрачнее; лишние частицы плавно гаснут (.off) */
-#bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;--pc:var(--num);--pa:.5}
+#bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;--pc:var(--num)}
 #bg[data-lv=ok]{--pc:var(--ok)}
 #bg[data-lv=warn]{--pc:var(--warn)}
 #bg[data-lv=danger]{--pc:var(--danger)}
-[data-theme=light] #bg[data-lv=danger]{--pc:0,0,0;--pa:.85}  /* на красном фоне — чёрная сажа: красные частицы не видны */
-[data-theme=light] #bg[data-lv=danger] .p i{scale:1.5}  /* и крупнее */
 /* Красный уровень: фон медленно «дышит» — слой цвета --pulse под частицами проявляется и гаснет (период 2 с).
    Меняется только opacity, это дёшево для браузера. При «уменьшить движение» #bg скрыт целиком — пульсации нет. */
 #bg::before{content:"";position:absolute;inset:0;background:var(--pulse,transparent);opacity:0}
-#bg[data-lv=danger]{--pulse:#a5211c}
-[data-theme=dark] #bg[data-lv=danger]{--pulse:#6b111b}
+#bg[data-lv=danger]{--pulse:#6b111b}
 #bg[data-lv=danger]::before{animation:bg-pulse 2s ease-in-out infinite}
 @keyframes bg-pulse{50%{opacity:1}}
 #bg .p{position:absolute;top:0;left:0;transform:translateY(-10vh);will-change:transform;transition:opacity 1.5s ease}
 #bg .p.off{opacity:0}
 #bg .p i{display:block;width:100%;height:100%;border-radius:50%;mix-blend-mode:screen;
- background-image:radial-gradient(rgba(var(--pc),var(--pa)),rgba(var(--pc),var(--pa)) 10%,rgba(var(--pc),0) 56%);
+ background-image:radial-gradient(rgba(var(--pc),.5),rgba(var(--pc),.5) 10%,rgba(var(--pc),0) 56%);
  animation:bg-scale 2s infinite}
 [data-theme=light] #bg .p i{mix-blend-mode:normal}  /* «screen» на светлом фоне делает частицы невидимыми */
 @keyframes bg-scale{0%,100%{transform:scale3d(.4,.4,1)}50%{transform:scale3d(2.2,2.2,1)}}
@@ -451,10 +447,18 @@ function showThemeIcon(){
   btn.innerHTML=dark?ICON_SUN:ICON_MOON;
   btn.title=dark?t('light'):t('dark');
 }
-btn.addEventListener('click',()=>{
-  root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';
-  try{localStorage.setItem('theme',root.dataset.theme)}catch(e){}
+// Выбранная тема. При красном уровне страница всегда тёмная, а кнопка темы отключена; потом выбор возвращается
+let userTheme=root.dataset.theme;
+function applyTheme(){
+  const alarm=root.dataset.air==='danger';
+  root.dataset.theme=alarm?'dark':userTheme;
+  btn.disabled=alarm;
   showThemeIcon();
+}
+btn.addEventListener('click',()=>{
+  userTheme=userTheme==='dark'?'light':'dark';
+  try{localStorage.setItem('theme',userTheme)}catch(e){}
+  applyTheme();
 });
 showThemeIcon();
 
@@ -500,7 +504,9 @@ function bgSetCount(d){
 function bgSetAir(d){
   const lv=Object.keys(SCALES).map(k=>level(k,d[k]));
   const worst=['danger','warn','ok'].find(l=>lv.includes(l))||'';
+  if(root.dataset.air===worst)return;
   bg.dataset.lv=root.dataset.air=worst;
+  applyTheme();
 }
 function bgApply(){
   const n=Math.round(BG_MIN+bgFrac*(BG_COUNT-BG_MIN));  // 40…200 частиц
