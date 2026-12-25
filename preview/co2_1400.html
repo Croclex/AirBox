@@ -41,15 +41,26 @@ document.documentElement.lang=l==='en'?'en':'ru'})();
    Тёмная тема: фон карточки на 25% → частицы за ней размыты и чуть притемнены. */
 :root{--glass:rgba(255,255,255,.55)}
 :root[data-theme=dark]{--glass:rgba(22,27,36,.25)}
-:is(.card,.chart){-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
-body{margin:0;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);
- transition:background .3s ease,color .3s ease}
+:is(.card,.chart,.theme){-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+/* Фон страницы по худшему из показаний CO2 и PM (data-air ставит bgSetAir): зелёный / жёлтый / красный
+   оттенок; пока данных нет — обычный --bg. Подписи в светлой теме чуть темнее, чтобы читались на цветном. */
+:root{--page:var(--bg)}
+:root[data-air=ok]{--page:#d8f3e2;--muted:#575e6e}
+:root[data-air=warn]{--page:#fdf0c0;--muted:#575e6e}
+:root[data-theme=light][data-air=danger]{--page:#c63a32;--text:#2a1214;--muted:#4a2a2c;--glass:rgba(255,255,255,.75);
+ --danger:176,16,30;--ok:14,122,62}  /* тревожный красный, не розовый; карточки плотнее, цвета темнее — чтобы читались */
+[data-theme=light][data-air=danger] :is(h1,h2,.upd,.ver,#status .err){color:#fff}  /* текст прямо на красном фоне */
+:root[data-theme=dark][data-air=ok]{--page:#08261a;--muted:#a3a9b6}
+:root[data-theme=dark][data-air=warn]{--page:#2b2406;--muted:#a3a9b6}
+:root[data-theme=dark][data-air=danger]{--page:#330c12;--muted:#a3a9b6}
+body{margin:0;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--page);color:var(--text);
+ transition:background .6s ease,color .3s ease}
 main{max-width:720px;margin:0 auto;padding:16px}
 /* Шапка: AirBox по центру страницы, кнопки языка и темы — справа (три колонки: пустая | название | кнопки) */
 header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}
 .tools{display:flex;gap:8px;grid-column:3;justify-self:end}
 h1{margin:8px 0 2px;font-size:1.6rem;grid-column:2;text-align:center}
-.theme{width:40px;height:40px;padding:0;border-radius:50%;border:1px solid var(--border);background:var(--card);color:var(--text);
+.theme{width:40px;height:40px;padding:0;border-radius:50%;border:1px solid var(--border);background:var(--glass);color:var(--text);
  display:inline-flex;align-items:center;justify-content:center;  /* значок точно по центру */
  font-size:1.2rem;line-height:1;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.08);transition:transform .2s ease}
 .theme:hover{transform:scale(1.08)}
@@ -143,15 +154,24 @@ h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mu
  transform:translate(-50%,-100%);opacity:0;transition:opacity .15s}
 .tip.on{opacity:1}
 /* Фон (обе темы): светящиеся частицы поднимаются снизу вверх (частицы создаёт JS).
-   Цвет = цвет шкалы CO2 (data-lv ставит update()), на 50% прозрачнее; лишние частицы плавно гаснут (.off) */
-#bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;--pc:var(--num)}
+   Цвет = худший уровень по CO2 и PM, как у фона страницы (data-lv ставит bgSetAir()), на 50% прозрачнее; лишние частицы плавно гаснут (.off) */
+#bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;--pc:var(--num);--pa:.5}
 #bg[data-lv=ok]{--pc:var(--ok)}
 #bg[data-lv=warn]{--pc:var(--warn)}
 #bg[data-lv=danger]{--pc:var(--danger)}
+[data-theme=light] #bg[data-lv=danger]{--pc:0,0,0;--pa:.85}  /* на красном фоне — чёрная сажа: красные частицы не видны */
+[data-theme=light] #bg[data-lv=danger] .p i{scale:1.5}  /* и крупнее */
+/* Красный уровень: фон медленно «дышит» — слой цвета --pulse под частицами проявляется и гаснет (период 2 с).
+   Меняется только opacity, это дёшево для браузера. При «уменьшить движение» #bg скрыт целиком — пульсации нет. */
+#bg::before{content:"";position:absolute;inset:0;background:var(--pulse,transparent);opacity:0}
+#bg[data-lv=danger]{--pulse:#a5211c}
+[data-theme=dark] #bg[data-lv=danger]{--pulse:#6b111b}
+#bg[data-lv=danger]::before{animation:bg-pulse 2s ease-in-out infinite}
+@keyframes bg-pulse{50%{opacity:1}}
 #bg .p{position:absolute;top:0;left:0;transform:translateY(-10vh);will-change:transform;transition:opacity 1.5s ease}
 #bg .p.off{opacity:0}
 #bg .p i{display:block;width:100%;height:100%;border-radius:50%;mix-blend-mode:screen;
- background-image:radial-gradient(rgba(var(--pc),.5),rgba(var(--pc),.5) 10%,rgba(var(--pc),0) 56%);
+ background-image:radial-gradient(rgba(var(--pc),var(--pa)),rgba(var(--pc),var(--pa)) 10%,rgba(var(--pc),0) 56%);
  animation:bg-scale 2s infinite}
 [data-theme=light] #bg .p i{mix-blend-mode:normal}  /* «screen» на светлом фоне делает частицы невидимыми */
 @keyframes bg-scale{0%,100%{transform:scale3d(.4,.4,1)}50%{transform:scale3d(2.2,2.2,1)}}
@@ -458,15 +478,29 @@ function bgStart(){
   bgAnims=list.map(([p,kf,opt])=>p.animate(kf,opt));
   bgApply();
 }
-// Сколько частиц видно — зависит от CO2: 400 ppm и ниже — BG_MIN, 2000 и выше — все.
-// До первых данных — половина. Если датчик не ответил (null), остаётся прошлое значение.
+// Сколько частиц видно — по худшему из показаний CO2 и PM: чистый воздух — BG_MIN, сильно загрязнённый — все.
+// До первых данных — половина. Датчики без ответа не учитываются; если молчат все, остаётся прошлое значение.
 const BG_MIN=40;
 let bgFrac=.5;
-function bgSetCO2(co2){
-  if(co2===null||co2===undefined)return;
-  bgFrac=Math.min(1,Math.max(0,(co2-400)/1600));
-  bg.dataset.lv=level('co2',co2);
+// Доля частиц 0…1: CO2 — от 400 до 2000 ppm; PM — от 0, граница жёлтого .44, красного .875 (как у CO2), дальше до 1
+function bgShare(key,v){
+  if(v===null||v===undefined)return null;
+  const [a,b]=SCALES[key];
+  const f=key==='co2'?(v-400)/1600:v<=a?.44*v/a:.44+.435*(v-a)/(b-a);
+  return Math.min(1,Math.max(0,f));
+}
+function bgSetCount(d){
+  const f=Object.keys(SCALES).map(k=>bgShare(k,d[k])).filter(x=>x!==null);
+  if(!f.length)return;
+  bgFrac=Math.max(...f);
   bgApply();
+}
+// Цвет фона страницы и частиц — по худшему из показаний со шкалой (CO2, PM1.0, PM2.5, PM10).
+// Датчики без ответа не учитываются; если молчат все — обычный фон.
+function bgSetAir(d){
+  const lv=Object.keys(SCALES).map(k=>level(k,d[k]));
+  const worst=['danger','warn','ok'].find(l=>lv.includes(l))||'';
+  bg.dataset.lv=root.dataset.air=worst;
 }
 function bgApply(){
   const n=Math.round(BG_MIN+bgFrac*(BG_COUNT-BG_MIN));  // 40…200 частиц
@@ -540,7 +574,8 @@ async function update(){
     const r=await fetch('/data',{cache:'no-store'});
     const d=await r.json();
     lastData=d;
-    bgSetCO2(d.co2);
+    bgSetCount(d);
+    bgSetAir(d);
     checkVersion(d.ver);
     document.getElementById('time').textContent=d.time;
     // показатели со шкалой: цифра + цвет карточки (ok / warn / danger)

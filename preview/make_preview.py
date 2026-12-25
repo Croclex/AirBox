@@ -4,6 +4,7 @@
                              Запускать после КАЖДОЙ правки index_html.h, иначе в прошивку попадёт старая страница.
   ../index.html            — страница как есть (без данных: «нет связи»)
   co2_<ppm>.html           — та же страница с подставленными показаниями, CO2 задан жёстко.
+  pm25_<мкг>.html          — CO2 в норме, повышен PM2.5.
   fw_update.html           — на GitHub «найдена» прошивка FW_NEW: плашка «Доступна прошивка».
                              Кнопка «Установить» работает: после подтверждения плашка показывает установку.
 Запуск: python3 preview/make_preview.py  (из папки скетча или из preview/)
@@ -13,6 +14,7 @@ import gzip, json, math, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKETCH = os.path.dirname(HERE)
 CO2_VALUES = [700, 1400, 2200]  # зелёная, жёлтая и красная зона шкалы CO2
+PM25_VALUES = [20, 60]          # жёлтая и красная зона PM2.5 при нормальном CO2
 FW_NEW = "1.0.1"                # версия «новой прошивки» для fw_update.html
 # сети, которые «находит» поиск в окне Wi-Fi (s — имя, r — сигнал, l — с паролем)
 NETS = [{"s": "MyHome", "r": -48, "l": 1}, {"s": "MyHome_5G", "r": -63, "l": 1},
@@ -47,9 +49,9 @@ N = 40  # точек истории, как HISTORY_SIZE в прошивке
 times = ['%02d:%02d' % (14, 20 + i * 15 // 60) for i in range(N)]
 
 
-def fake(co2):
+def fake(co2, pm25=7):
     data = {"time": times[-1] + " 11 Nov 2026", "temperature": 23.4, "humidity": 41, "pressure": 741.2,
-            "co2": co2, "pm1": 5, "pm25": 7, "pm10": 20,
+            "co2": co2, "pm1": 5, "pm25": pm25, "pm10": 20,
             "cpu": 7.4, "cpuMHz": 160, "heapUsed": 112640, "heapTotal": 327680,
             "flashUsed": 1426300, "flashTotal": 1966080,
             "fw": "1.0.0", "fwNew": None, "fwState": "",
@@ -60,7 +62,7 @@ def fake(co2):
             "pressure": [741.2] * N,
             # CO2 плавно подходит к заданному значению — последняя точка равна co2
             "co2": [round(co2 - 150 * (N - 1 - i) / (N - 1) + 20 * math.sin(i / 2) * (i < N - 1)) for i in range(N)],
-            "pm1": [5] * N, "pm25": [round(7 + math.sin(i / 3)) for i in range(N)], "pm10": [20] * N}
+            "pm1": [5] * N, "pm25": [round(pm25 + math.sin(i / 3)) for i in range(N)], "pm10": [20] * N}
     return data, hist
 
 
@@ -98,6 +100,10 @@ written = []
 for co2 in CO2_VALUES:
     data, hist = fake(co2)
     written.append(write_page('co2_%d.html' % co2, 'CO2 %d' % co2, 'CO2 = %d ppm' % co2, data, hist))
+
+for pm in PM25_VALUES:  # CO2 в норме, фон меняет только PM2.5
+    data, hist = fake(700, pm)
+    written.append(write_page('pm25_%d.html' % pm, 'PM2.5 %d' % pm, 'PM2.5 = %d мкг/м³' % pm, data, hist))
 
 data, hist = fake(900)
 data["fwNew"] = FW_NEW
